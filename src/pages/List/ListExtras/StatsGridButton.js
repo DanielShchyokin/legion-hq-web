@@ -72,6 +72,42 @@ function collectListKeywordNames(currentList) {
   return Array.from(names).sort((a, b) => a.localeCompare(b));
 }
 
+function collectListUpgradeIds(currentList) {
+  const ids = [];
+  const seen = new Set();
+  const addUpgrades = (upgradesEquipped) => {
+    (upgradesEquipped || []).filter(Boolean).forEach((id) => {
+      if (seen.has(id)) return;
+      const up = cards[id];
+      if (!up || up.cardType !== "upgrade") return;
+      seen.add(id);
+      ids.push(id);
+    });
+  };
+  (currentList.units || []).forEach((unit) => {
+    addUpgrades(unit.upgradesEquipped);
+    if (unit.counterpart) addUpgrades(unit.counterpart.upgradesEquipped);
+  });
+  return ids.sort((a, b) =>
+    (cards[a]?.cardName || "").localeCompare(cards[b]?.cardName || "")
+  );
+}
+
+// CardPage renders one fixed-height page, so ids have to be sliced to fit its
+// grid. Command cards and objectives never overflow a page, but a list carries
+// 15-30 unique upgrades and the excess would be clipped silently.
+function chunk(arr, size) {
+  const out = [];
+  for (let i = 0; i < arr.length; i += size) out.push(arr.slice(i, i + size));
+  return out;
+}
+
+const UPGRADE_COLS = 3;
+const UPGRADE_ROWS = 3;
+// 3x3 on a 7.5x10in page prints each card at ~2.25x3.23in, half again the size
+// of a real card. Keep the page size and the slice count in step.
+const UPGRADES_PER_PAGE = UPGRADE_COLS * UPGRADE_ROWS;
+
 const cellStyle = {
   border: "1px solid #444",
   padding: "2px 4px",
@@ -315,6 +351,11 @@ function CardPage({ ids, cols, rows, inkMode, title }) {
             alt={c.cardName}
             src={`${urls.cdn}/${c.cardType}Cards/${c.imageName}`}
             loading="eager"
+            onError={(e) => {
+              // A few cards have no CDN asset (unreleased, or a name mismatch).
+              // Leave the cell empty rather than print a broken-image icon.
+              e.currentTarget.style.visibility = "hidden";
+            }}
             style={{
               maxWidth: "100%",
               maxHeight: "100%",
@@ -511,15 +552,42 @@ function CardSelections({ currentList, inkMode }) {
   const primaryIds = currentList.primaryCards || [];
   const secondaryIds = currentList.secondaryCards || [];
   const advantageIds = currentList.advantageCards || [];
+  // One image per upgrade card, however many units equip it — collectListUpgradeIds
+  // already dedupes by card id across every unit and counterpart.
+  const upgradeIds = collectListUpgradeIds(currentList);
+  const upgradePages = chunk(upgradeIds, UPGRADES_PER_PAGE);
   const hasAny =
-    commandIds.length + primaryIds.length + secondaryIds.length + advantageIds.length > 0;
+    commandIds.length +
+      primaryIds.length +
+      secondaryIds.length +
+      advantageIds.length +
+      upgradeIds.length >
+    0;
   if (!hasAny) return null;
+
+  // Text mode has no upgrade text to fall back on, so upgrades print as images
+  // in every mode — using the ink-saver filter rather than full colour.
+  const upgradeSection = upgradePages.map((ids, i) => (
+    <CardPage
+      key={`upgrades-${i}`}
+      ids={ids}
+      cols={UPGRADE_COLS}
+      rows={UPGRADE_ROWS}
+      inkMode={inkMode === "text" ? "saver" : inkMode}
+      title={
+        upgradePages.length > 1
+          ? `Upgrades (${i + 1}/${upgradePages.length})`
+          : "Upgrades"
+      }
+    />
+  ));
 
   if (inkMode === "text") {
     // Text mode: text pages for commands + secondary + advantage.
     // Primary objectives keep their image grid because they have diagrams.
     return (
       <>
+        {upgradeSection}
         {commandIds.length > 0 && (
           <CardTextPage ids={commandIds} cols={2} title="Command Cards" />
         )}
@@ -553,6 +621,7 @@ function CardSelections({ currentList, inkMode }) {
   // Image modes (color / ink-saver): one labeled page per category.
   return (
     <>
+      {upgradeSection}
       {commandIds.length > 0 && (
         <CardPage
           ids={commandIds}
@@ -641,6 +710,7 @@ function KeywordGlossary({ currentList }) {
     </div>
   );
 }
+
 
 const StatsGridSheet = React.forwardRef(({ currentList, inkMode }, ref) => {
   const blocks = [];
